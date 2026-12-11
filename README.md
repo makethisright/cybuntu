@@ -27,7 +27,7 @@ The [Dockerfile](Dockerfile) builds two targets, published to GitHub Container R
 
 Everything in `minimal`, plus:
 
-- **`pi` coding agent** (`@earendil-works/pi-coding-agent`) and its web UI (`@containmentzone/pi-web-cyac`), running at boot as a user service (`pi.service`) inside a dedicated tmux socket (`tmux -L pi attach`).
+- **`pi` coding agent** (`@earendil-works/pi-coding-agent`) and its web UI (`@makethisright/pi-web-cyac`), running at boot as a user service (`pi.service`) inside a dedicated tmux socket (`tmux -L pi attach`).
 - **`pi-endpoints` extension** ([pi-endpoints.ts](pi-endpoints.ts)): discovers models from OpenAI-compatible endpoints listed in `~/.pi/agent/endpoints` (preconfigured for `http://nanogpt.cyac.internal` and `http://openrouter.cyac.internal`).
 - **`miniserve`** (`cyac-public.service`): serves `~/public` read-only over HTTP at boot, with tar.gz archive downloads and README rendering.
 - **T3 Code** (`t3`): standalone binary at `/usr/local/bin/t3`. Its background user service is off by default; enable it with `cyac-t3-service`.
@@ -94,23 +94,16 @@ If a box's `/home` volume came from an older image, run these helpers inside the
 
 ## Building locally
 
-Building the `full` image installs `@containmentzone/pi-web-cyac` from GitHub Packages, which requires a GitHub token with `read:packages` passed as the BuildKit secret `npm_token`. The token is only mounted into a tmpfs during the build and never lands in any layer or log.
-
 ```bash
-# Build the full image (defaults NPM_TOKEN to `gh auth token`)
+# Build the full image
 make build
 
-# Or explicitly pass a token with read:packages
-NPM_TOKEN=ghp_... make build
-
 # Equivalent docker build command
-docker build --secret id=npm_token,env=NPM_TOKEN -t ghcr.io/makethisright/cybuntu:latest .
+docker build -t ghcr.io/makethisright/cybuntu:latest .
 
-# Build the minimal image (no npm_token required)
+# Build the minimal image
 make build-minimal
 ```
-
-In GitHub Actions ([.github/workflows/image.yml](.github/workflows/image.yml)), `npm_token` uses `secrets.PACKAGES_TOKEN` if set and falls back to `secrets.GITHUB_TOKEN`.
 
 Pinned tool versions can be overridden via `--build-arg`: `GH_VERSION`, `NODE_VERSION`, `ZELLIJ_VERSION`, `LIX_VERSION`, `PI_VERSION`, `PI_WEB_VERSION`, `MINISERVE_VERSION`, and `T3_VERSION`.
 

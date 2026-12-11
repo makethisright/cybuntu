@@ -296,20 +296,9 @@ RUN wants=/home/ubuntu/.config/systemd/user/default.target.wants && \
 
 USER ubuntu
 
-# The pi web UI (/web), as a personal pi package of the login user. It comes
-# from GitHub Packages, which needs a read:packages token even to install, so
-# the build takes the token as the secret npm_token (see the README). It only
-# ever sits in a tmpfs, so it never lands in a layer or the build log. The
-# image keeps just the scope-to-registry line, so a later `pi update` needs
-# only a token added to ~/.npmrc.
+# The pi web UI (/web), as a personal pi package of the login user.
 ARG PI_WEB_VERSION=
-RUN --mount=type=secret,id=npm_token,uid=1000,required=true \
-	--mount=type=tmpfs,target=/tmp/npm \
-	printf '%s\n' '@containmentzone:registry=https://npm.pkg.github.com' > ~/.npmrc && \
-	cp ~/.npmrc /tmp/npm/npmrc && \
-	sed -n '1s|^|//npm.pkg.github.com/:_authToken=|p' /run/secrets/npm_token >> /tmp/npm/npmrc && \
-	NPM_CONFIG_USERCONFIG=/tmp/npm/npmrc \
-		pi install "npm:@containmentzone/pi-web-cyac${PI_WEB_VERSION:+@${PI_WEB_VERSION}}" && \
+RUN pi install "npm:@makethisright/pi-web-cyac${PI_WEB_VERSION:+@${PI_WEB_VERSION}}" && \
 	pi list && \
 	rm -rf ~/.npm
 

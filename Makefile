@@ -2,8 +2,7 @@ default: build-exeuntu
 
 build-exeuntu: ## Build the exeuntu Docker image locally
 	@echo "Building exeuntu Docker image..."
-	NPM_TOKEN="$${NPM_TOKEN:-$$(gh auth token)}" \
-		docker build --secret id=npm_token,env=NPM_TOKEN -t ghcr.io/makethisright/cybuntu:latest .
+	docker build -t ghcr.io/makethisright/cybuntu:latest .
 	@echo "✓ Image built locally as ghcr.io/makethisright/cybuntu:latest"
 
 build-minimal: ## Build the exeuntu-minimal Docker image (no pi) locally
