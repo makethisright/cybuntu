@@ -224,7 +224,7 @@ export type Listed = {
 		cacheReadInputPer1kTokens?: number | null;
 		cacheWriteInputPer1kTokens?: number | null;
 	} | null;
-	subscription?: { included?: boolean | null } | null;
+	subscription?: { included?: boolean | null; inputTokenMultiplier?: number | null } | null;
 };
 
 function positive(n?: number | null): number | undefined {
@@ -368,7 +368,9 @@ export async function probe(e: Endpoint) {
 			compat: { ...k.compat, ...e.compat, ...rCompat, ...d.compat },
 		};
 		const isSub = m.subscription?.included === true || covered.has(d.id);
-		return isSub && !def.name.endsWith(" [sub]") ? { ...def, name: `${def.name} [sub]` } : def;
+		const mult = m.subscription?.inputTokenMultiplier;
+		const tag = typeof mult === "number" && Number.isFinite(mult) && mult > 1 ? `[sub ${mult}x]` : "[sub]";
+		return isSub && !def.name.endsWith(` ${tag}`) ? { ...def, name: `${def.name} ${tag}` } : def;
 	});
 }
 
