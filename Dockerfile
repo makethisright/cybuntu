@@ -270,12 +270,15 @@ RUN case "$(dpkg --print-architecture)" in \
 # outright.
 RUN echo 'PATH=$HOME/.local/bin:$PATH' > /etc/environment.d/99-local-bin.conf
 
-# The image's pi files that the home links to (see below), and the script
-# that sets the links, also for a home from an older image that has copies.
+# The image's pi extension that the home links to (see below), the default
+# endpoints.json seeded into the home, and the credential hook that writes the
+# cyac credential pi-endpoints to ~/.pi/agent/endpoints.json.
 COPY pi/pi-endpoints.ts /usr/local/share/cyac/pi/extensions/pi-endpoints.ts
-COPY pi/endpoint-presets.json /usr/local/share/cyac/pi/endpoint-presets.json
-COPY pi/endpoints /usr/local/share/cyac/pi/endpoints
+COPY pi/endpoints.json /usr/local/share/cyac/pi/endpoints.json
 COPY --chmod=0755 pi/pi-links.sh /usr/local/bin/cyac-pi-links
+COPY systemd/system/cyac-pi-endpoints.path systemd/system/cyac-pi-endpoints.service /etc/systemd/system/
+COPY --chmod=0755 scripts/pi-endpoints.sh /usr/local/bin/cyac-pi-endpoints
+RUN systemctl enable cyac-pi-endpoints.path cyac-pi-endpoints.service
 
 # The agent notes for this environment, copied to ~/AGENTS.md (see below).
 COPY AGENTS.container.md /usr/local/share/cyac/AGENTS.md
@@ -302,17 +305,17 @@ RUN pi install "npm:@makethisright/pi-web-cyac${PI_WEB_VERSION:+@${PI_WEB_VERSIO
 	pi list && \
 	rm -rf ~/.npm
 
-# A pi extension that adds the models of the endpoints listed in
-# ~/.pi/agent/endpoints (the image lists the usual cyac service names), with
-# presets that pick a few models from services that list hundreds. The
-# extension and presets live on the root disk and the home links to them,
-# so a newer image updates them; the list is the user's and is copied.
+# Links pi-endpoints.ts from the root disk into ~/.pi/agent/extensions/ so a
+# newer image updates it, and copies the default endpoints.json into
+# ~/.pi/agent/ when absent.
 RUN cyac-pi-links
 
 # Notes for coding agents about this environment. A copy, since the home is
 # a volume filled from the image only once and the file is the user's.
 RUN cyac-agents-md
 USER root
+
+LABEL "cyac.nullvoid.space/credential.pi-endpoints"="pi endpoints JSON, written to ubuntu's ~/.pi/agent/endpoints.json"
 
 # `cyac expose <box>` serves pi.service's web UI at pi.<box>.<root domain>.
 LABEL "cyac.nullvoid.space/expose.pi"="8787"

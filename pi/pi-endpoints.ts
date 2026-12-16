@@ -1,47 +1,74 @@
-// A pi extension that adds the models of OpenAI-compatible endpoints listed
-// in ~/.pi/agent/endpoints, usually cyac services such as a cyac-inject
-// proxy that adds the real API key on its way out. Each line is
+// A pi extension that registers OpenAI-compatible endpoints from
+// ~/.pi/agent/endpoints.json (seeded by the image or injected via the
+// pi-endpoints cyac credential):
 //
-//	[name] <base URL> [key=<api key>] [models=<pattern>,...]
+//	{
+//	  "nanogpt": {
+//	    "url": "http://nanogpt.cyac.internal",
+//	    "models": ["z-ai/glm-5.3-flash", "z-ai/glm-5.3"]
+//	  }
+//	}
 //
-// where <base>/models lists the models and <base>/chat/completions serves
-// them. The name becomes the provider in /model and defaults to the first
-// label of the URL's host (nanogpt for http://nanogpt.cyac.internal). The key
-// takes pi's syntax ($VAR, !command) and defaults to a placeholder, since pi
-// hides models it has no key for. Fields can't contain spaces. # starts a
-// comment.
+// <url>/models lists the models (<url>/models?detailed=true on NanoGPT) and
+// <url>/chat/completions serves them. Optional fields on an endpoint are
+// "name" (label in /model), "key" ($VAR or !command; defaults to "none"),
+// "compat", and "subscription".
 //
-// An endpoint whose name or URL contains a provider ID from
-// ~/.pi/agent/endpoint-presets.json (models.json's format) gets that
-// provider's compat and only its models, in its order and with its metadata,
-// as far as the endpoint lists them. That is for services such as NanoGPT
-// and OpenRouter, which list hundreds. models= keeps only the IDs that match
-// one of its patterns (* matches anything), preset or not. Whatever a preset
-// doesn't say comes from what the endpoint reports, else from pi's own
-// catalog when the ID matches a model it knows, else from defaults.
+// When "models" is set, only matching IDs (exact strings, *-globs, or
+// {"id": ...} override objects) are kept, in that order. Metadata comes from
+// overrides, then the endpoint's response (NanoGPT capabilities, reasoning
+// efforts, pricing, and [sub] tags), then pi's catalog, then defaults.
 //
-// A preset's "subscription" names, relative to the base URL, a list of the
-// models a subscription covers ("models", tagged [sub] in /model) and the
-// subscription's usage ("usage", shown by /usage), in NanoGPT's shapes.
-//
-// Every endpoint is asked once at startup. One that doesn't answer (DNS or
-// its gateway may not be up yet when a box boots) is asked again in the
-// background, backing off to once a minute, until it does. /endpoints asks
-// them all again now. Edit the files, then /reload.
+// Unreachable endpoints retry in the background up to once a minute. Updates
+// to endpoints.json reload automatically, and /endpoints re-probes on demand.
 import { exec } from "node:child_process";
-import { promisify } from "node:util";
-import { readFileSync } from "node:fs";
+import { readFileSync, watch, type FSWatcher } from "node:fs";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 
-const LIST = join(getAgentDir(), "endpoints");
-const PRESETS = join(getAgentDir(), "endpoint-presets.json");
-const TIMEOUT_MS = 3000;
+const FILE = join(getAgentDir(), "endpoints.json");
+const TIMEOUT_MS = 10_000;
+const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 type Def = Record<string, any> & { id: string };
-type Preset = { name?: string; compat?: object; models?: Def[]; subscription?: { models?: string; usage?: string } };
-type Endpoint = { name: string; label?: string; baseUrl: string; apiKey: string; keep?: RegExp; preset?: Preset; catalog?: string };
+type Subscription = { models?: string; usage?: string };
+type Service = {
+	match: string[];
+	name: string;
+	catalog?: string;
+	modelsPath?: string;
+	compat?: Record<string, any>;
+	subscription?: Subscription;
+};
+export type Endpoint = {
+	name: string;
+	label?: string;
+	baseUrl: string;
+	apiKey: string;
+	models?: Def[];
+	modelsPath: string;
+	compat?: Record<string, any>;
+	subscription?: Subscription;
+	catalog?: string;
+};
+
+const SERVICES: Service[] = [
+	{
+		match: ["nanogpt", "nano-gpt"],
+		name: "NanoGPT",
+		modelsPath: "models?detailed=true",
+		subscription: { usage: "subscription/usage" },
+		compat: { supportsReasoningEffort: true, thinkingFormat: "openai", maxTokensField: "max_tokens" },
+	},
+	{
+		match: ["openrouter"],
+		name: "OpenRouter",
+		catalog: "openrouter",
+		compat: { thinkingFormat: "openrouter" },
+	},
+];
 
 function read(path: string): string | undefined {
 	try {
@@ -58,55 +85,94 @@ function glob(patterns: string[]): RegExp {
 	return new RegExp(`^(?:${escaped.join("|")})$`, "i");
 }
 
-export function parse(text: string, presets: Record<string, Preset> = {}): Endpoint[] {
+export function parse(text: string): Endpoint[] {
+	if (!text.trim()) return [];
+	let root: unknown;
+	try {
+		root = JSON.parse(text);
+	} catch (err) {
+		console.warn(`[pi-endpoints] ${FILE}: ${(err as Error).message}`);
+		return [];
+	}
+	if (typeof root !== "object" || root === null || Array.isArray(root)) {
+		console.warn(`[pi-endpoints] ${FILE}: expected a JSON object`);
+		return [];
+	}
+	const builtins = getBuiltinProviders() as string[];
 	const out: Endpoint[] = [];
-	for (const [n, raw] of text.split("\n").entries()) {
-		const fields = raw.replace(/#.*/, "").trim().split(/\s+/).filter(Boolean);
-		if (fields.length === 0) continue;
-		// The line may hold a key, so warnings name it by number only.
-		const skip = (why: string) => console.warn(`[pi-endpoints] ${LIST}:${n + 1}: skipped: ${why}`);
-		const at = fields.findIndex((f) => /^https?:\/\//.test(f));
-		const opts = new Map(fields.slice(at + 1).map((f) => [f.slice(0, f.indexOf("=")), f.slice(f.indexOf("=") + 1)]));
-		if (at < 0 || at > 1 || [...opts.keys()].some((k) => k !== "key" && k !== "models")) {
-			skip("want [name] <url> [key=...] [models=...]");
+	for (const [name, raw] of Object.entries(root)) {
+		const skip = (reason: string) => console.warn(`[pi-endpoints] ${FILE}: ${name}: skipped: ${reason}`);
+		const entry: Record<string, any> = typeof raw === "string" ? { url: raw } : raw;
+		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+			skip("expected an object");
 			continue;
 		}
-		const baseUrl = fields[at].replace(/\/+$/, "");
-		let host: string;
+		const rawUrl = typeof entry.url === "string" ? entry.url : typeof entry.baseUrl === "string" ? entry.baseUrl : "";
+		let protocol = "";
 		try {
-			host = new URL(baseUrl).hostname;
+			protocol = new URL(rawUrl).protocol;
 		} catch {
-			skip("not a URL");
+			// handled below
+		}
+		if (protocol !== "http:" && protocol !== "https:") {
+			skip("missing or invalid url");
 			continue;
 		}
-		const name = at === 1 ? fields[0] : host.split(".")[0];
 		// pi would send a built-in provider's stored key (auth.json) to this
-		// URL instead of ours, and the line would replace that provider.
-		if ((getBuiltinProviders() as string[]).includes(name)) {
+		// URL instead of ours, and the entry would replace that provider.
+		if (builtins.includes(name)) {
 			skip(`${name} is one of pi's own providers; give the endpoint a name of its own`);
 			continue;
 		}
-		if (out.some((e) => e.name === name)) {
-			skip(`a second endpoint named ${name}; give it a name of its own`);
-			continue;
+		let models: Def[] | undefined;
+		if (entry.models !== undefined) {
+			if (!Array.isArray(entry.models)) {
+				skip("models must be an array");
+				continue;
+			}
+			models = [];
+			for (const item of entry.models) {
+				if (typeof item === "string" && item.trim()) {
+					models.push({ id: item.trim() });
+				} else if (typeof item === "object" && item !== null && !Array.isArray(item) && typeof item.id === "string" && item.id.trim()) {
+					models.push({ ...item, id: item.id.trim() });
+				} else {
+					console.warn(`[pi-endpoints] ${FILE}: ${name}: ignored invalid model entry`);
+				}
+			}
 		}
-		const models = opts.get("models")?.split(",").filter(Boolean);
-		const id = Object.keys(presets).find((p) => `${name} ${baseUrl}`.toLowerCase().includes(p.toLowerCase()));
+		const baseUrl = rawUrl.replace(/\/+$/, "");
+		const hay = `${name} ${baseUrl}`.toLowerCase();
+		const service = SERVICES.find((s) => s.match.some((m) => hay.includes(m)));
+		const rawKey = entry.key ?? entry.apiKey;
+		const apiKey = typeof rawKey === "string" && rawKey.trim() ? rawKey.trim() : "none";
+		const compat =
+			service?.compat || (typeof entry.compat === "object" && entry.compat !== null)
+				? { ...service?.compat, ...entry.compat }
+				: undefined;
+		const subscription =
+			entry.subscription === false
+				? undefined
+				: typeof entry.subscription === "object" && entry.subscription !== null
+					? entry.subscription
+					: service?.subscription;
 		out.push({
 			name,
-			label: id && presets[id].name,
+			label: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : service?.name,
 			baseUrl,
-			apiKey: opts.get("key") || "none",
-			keep: models?.length ? glob(models) : undefined,
-			preset: id ? presets[id] : undefined,
-			catalog: id,
+			apiKey,
+			models,
+			modelsPath: service?.modelsPath ?? "models",
+			compat,
+			subscription,
+			catalog: service?.catalog,
 		});
 	}
 	return out;
 }
 
 // What pi's own catalog says about a model ID: first that of the built-in
-// provider the preset is named after, then any provider's, matched exactly or
+// provider the service is matched to, then any provider's, matched exactly or
 // by the part after the last slash. Another provider's prices and request
 // quirks don't apply, so those come only from the same provider.
 let everyone: Map<string, any>;
@@ -139,15 +205,104 @@ async function secret(key: string): Promise<string> {
 	return key.replace(/\$\$|\$\{(\w+)\}|\$(\w+)/g, (m, a, b) => (m === "$$" ? "$" : (process.env[a ?? b] ?? "")));
 }
 
-type Listed = {
+export type Listed = {
 	id: string;
-	name?: string;
-	context_length?: number;
-	context_window?: number;
-	max_tokens?: number;
-	max_output_tokens?: number;
-	capabilities?: { reasoning?: boolean; vision?: boolean };
+	name?: string | null;
+	context_length?: number | null;
+	context_window?: number | null;
+	max_tokens?: number | null;
+	max_output_tokens?: number | null;
+	architecture?: { input_modalities?: string[] | null } | null;
+	capabilities?: { reasoning?: boolean | null; vision?: boolean | null } | null;
+	reasoning_efforts?: string[] | null;
+	reasoning?: { supported_efforts?: string[] | null; toggleable?: boolean | null } | null;
+	supported_parameters?: string[] | null;
+	pricing?: {
+		unit?: string | null;
+		prompt?: number | string | null;
+		completion?: number | string | null;
+		cacheReadInputPer1kTokens?: number | null;
+		cacheWriteInputPer1kTokens?: number | null;
+	} | null;
+	subscription?: { included?: boolean | null } | null;
 };
+
+function positive(n?: number | null): number | undefined {
+	return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function costFrom(p: Listed["pricing"]): Def["cost"] | undefined {
+	if (!p || p.unit !== "per_million_tokens") return undefined;
+	const rate = (v?: number | string | null) => {
+		const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+		return Number.isFinite(n) && n >= 0 ? n : 0;
+	};
+	const per1k = (v?: number | null) =>
+		typeof v === "number" && Number.isFinite(v) && v >= 0 ? Number((v * 1000).toPrecision(12)) : 0;
+	return {
+		input: rate(p.prompt),
+		output: rate(p.completion),
+		cacheRead: per1k(p.cacheReadInputPer1kTokens),
+		cacheWrite: per1k(p.cacheWriteInputPer1kTokens),
+	};
+}
+
+function reasoningFrom(m: Listed): Partial<Def> {
+	const cap = m.capabilities?.reasoning;
+	if (cap == null) return {};
+	if (!cap) return { reasoning: false };
+
+	const efforts = m.reasoning?.supported_efforts ?? m.reasoning_efforts;
+	if (Array.isArray(efforts) && efforts.length > 0) {
+		const set = new Set(efforts);
+		if (LEVELS.some((l) => set.has(l))) {
+			const map: Record<string, string | null> = {};
+			if (set.has("none")) map.off = "none";
+			else if (m.reasoning?.toggleable !== true) map.off = null;
+			for (const level of LEVELS) map[level] = set.has(level) ? level : null;
+			return { reasoning: true, thinkingLevelMap: map, compat: { supportsReasoningEffort: true } };
+		}
+	}
+
+	if (Array.isArray(m.supported_parameters)) {
+		const toggleable = m.reasoning?.toggleable === true;
+		if (m.supported_parameters.includes("reasoning_effort")) {
+			return {
+				reasoning: true,
+				...(m.reasoning?.toggleable === false && { thinkingLevelMap: { off: null } }),
+				compat: { supportsReasoningEffort: true },
+			};
+		}
+		const thinkingFormat =
+			toggleable && m.supported_parameters.includes("thinking")
+				? "deepseek"
+				: toggleable && m.supported_parameters.includes("reasoning")
+					? "together"
+					: undefined;
+		return {
+			reasoning: true,
+			thinkingLevelMap: { ...(toggleable ? {} : { off: null }), minimal: null, low: null, high: null, xhigh: null, max: null },
+			compat: { supportsReasoningEffort: false, ...(thinkingFormat && { thinkingFormat }) },
+		};
+	}
+
+	return { reasoning: true };
+}
+
+export function discovered(m: Listed): Partial<Def> {
+	const modalities = m.architecture?.input_modalities;
+	const vision = Array.isArray(modalities) ? modalities.includes("image") : m.capabilities?.vision;
+	const r = reasoningFrom(m);
+	return Object.fromEntries(
+		Object.entries({
+			...r,
+			input: vision == null ? undefined : vision ? ["text", "image"] : ["text"],
+			contextWindow: positive(m.context_length) ?? positive(m.context_window),
+			maxTokens: positive(m.max_output_tokens) ?? positive(m.max_tokens),
+			cost: costFrom(m.pricing),
+		}).filter(([, v]) => v !== undefined),
+	);
+}
 
 async function get(e: Endpoint, path: string, signal?: AbortSignal): Promise<any> {
 	const url = new URL(path, `${e.baseUrl}/`).href;
@@ -166,44 +321,55 @@ async function ids(e: Endpoint, path: string): Promise<Map<string, Listed>> {
 	return new Map(data.filter((m) => typeof m?.id === "string").map((m) => [m.id, m]));
 }
 
-async function probe(e: Endpoint) {
-	const listed = await ids(e, "models");
-	const sub = e.preset?.subscription?.models;
+export async function probe(e: Endpoint) {
+	const listed = await ids(e, e.modelsPath);
+	const sub = e.subscription?.models;
 	const covered = sub
 		? await ids(e, sub).catch((err) => {
 				console.warn(`[pi-endpoints] ${e.name}: no subscription tags: ${why(err)}`);
 				return new Map();
 			})
 		: new Map();
-	const wanted = e.preset?.models ?? [...listed.keys()].map((id) => ({ id }));
-	return wanted
-		.filter((d) => listed.has(d.id) && (!e.keep || e.keep.test(d.id)))
-		.map((d) => {
-			const m = listed.get(d.id)!;
-			const k = known(d.id, e.catalog);
-			// What the endpoint reports, leaving out what it doesn't.
-			const reported = Object.fromEntries(
-				Object.entries({
-					reasoning: m.capabilities?.reasoning,
-					input: m.capabilities?.vision === undefined ? undefined : m.capabilities.vision ? ["text", "image"] : ["text"],
-					contextWindow: m.context_length ?? m.context_window,
-					maxTokens: m.max_output_tokens ?? m.max_tokens,
-				}).filter(([, v]) => v !== undefined),
-			);
-			const def = {
-				name: m.name ?? d.id,
-				reasoning: false,
-				input: ["text" as const],
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-				contextWindow: 128000,
-				maxTokens: 16384,
-				...k,
-				...reported,
-				...d,
-				compat: { ...k.compat, ...e.preset?.compat, ...d.compat },
-			};
-			return covered.has(d.id) ? { ...def, name: `${def.name} [sub]` } : def;
-		});
+	let wanted: Def[];
+	if (!e.models) {
+		wanted = [...listed.keys()].map((id) => ({ id }));
+	} else {
+		wanted = [];
+		const seen = new Set<string>();
+		for (const d of e.models) {
+			if (d.id.includes("*")) {
+				const re = glob([d.id]);
+				for (const id of listed.keys()) {
+					if (re.test(id) && !seen.has(id)) {
+						seen.add(id);
+						wanted.push({ ...d, id });
+					}
+				}
+			} else if (listed.has(d.id) && !seen.has(d.id)) {
+				seen.add(d.id);
+				wanted.push(d);
+			}
+		}
+	}
+	return wanted.map((d) => {
+		const m = listed.get(d.id)!;
+		const k = known(d.id, e.catalog);
+		const { compat: rCompat, ...rFields } = discovered(m);
+		const def = {
+			name: (typeof m.name === "string" && m.name) || d.id,
+			reasoning: false,
+			input: ["text" as const],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128000,
+			maxTokens: 16384,
+			...k,
+			...rFields,
+			...d,
+			compat: { ...k.compat, ...e.compat, ...rCompat, ...d.compat },
+		};
+		const isSub = m.subscription?.included === true || covered.has(d.id);
+		return isSub && !def.name.endsWith(" [sub]") ? { ...def, name: `${def.name} [sub]` } : def;
+	});
 }
 
 // usage formats one counter of NanoGPT's subscription usage.
@@ -222,16 +388,25 @@ function why(err: unknown): string {
 }
 
 export default async function (pi: ExtensionAPI) {
-	const text = read(LIST) ?? "";
-	let presets: Record<string, Preset> = {};
-	try {
-		presets = JSON.parse(read(PRESETS) ?? "{}").providers ?? {};
-	} catch (err) {
-		console.warn(`[pi-endpoints] ${PRESETS}: ${(err as Error).message}`);
-	}
-	const endpoints = parse(text, presets);
+	let endpoints: Endpoint[] = [];
+	let lastText: string | undefined;
+	const registered = new Set<string>();
+	const pending = new Set<Endpoint>();
+	const timers = new Set<NodeJS.Timeout>();
+	let watcher: FSWatcher | undefined;
+	let watchTimer: NodeJS.Timeout | undefined;
+	let sessionActive = false;
+	let notifyUI: ((msg: string) => void) | undefined;
+	// generation advances on shutdown and on config reload so in-flight
+	// probes and retry timers from an older state stop immediately.
+	let generation = 0;
 
-	const register = (e: Endpoint, models: Awaited<ReturnType<typeof probe>>) =>
+	const clearTimers = () => {
+		for (const t of timers) clearTimeout(t);
+		timers.clear();
+	};
+
+	const register = (e: Endpoint, models: Awaited<ReturnType<typeof probe>>) => {
 		pi.registerProvider(e.name, {
 			name: e.label ?? e.name,
 			baseUrl: e.baseUrl,
@@ -239,53 +414,35 @@ export default async function (pi: ExtensionAPI) {
 			api: "openai-completions",
 			models,
 		});
-	// ask probes e and registers what it lists; false if it didn't answer.
-	const ask = async (e: Endpoint, quiet = false, current = () => true) => {
+		registered.add(e.name);
+	};
+
+	const ask = async (e: Endpoint, quiet = false, current = () => true): Promise<number | undefined> => {
 		try {
 			const models = await probe(e);
-			if (!current()) return false;
+			if (!current()) return undefined;
 			register(e, models);
-			return true;
+			return models.length;
 		} catch (err) {
-			if (!quiet) console.warn(`[pi-endpoints] ${e.name}: ${why(err)}; retrying`);
-			return false;
+			if (!quiet && current()) console.warn(`[pi-endpoints] ${e.name}: ${why(err)}; retrying`);
+			return undefined;
 		}
 	};
 
-	const pending = new Set<Endpoint>();
-	await Promise.all(
-		endpoints.map(async (e) => {
-			if (!(await ask(e))) {
-				register(e, []);
-				pending.add(e);
-			}
-		}),
-	);
-
 	// Retry what didn't answer, from the session (not the factory, which
 	// also runs for --list-models), backing off from 2s to once a minute.
-	const timers = new Set<NodeJS.Timeout>();
-	// generation changes at every shutdown, so a retry that was waiting on
-	// an answer then stops instead of rescheduling; the next session_start
-	// picks up what is still pending.
-	let generation = 0;
-	pi.on("session_start", async (_event, ctx) => {
-		const mine = generation;
+	const startRetries = (mine: number) => {
 		for (const e of pending) {
 			let wait = 2000;
 			const retry = () => {
 				const t = setTimeout(async () => {
 					timers.delete(t);
 					if (!pending.has(e) || generation !== mine) return;
-					const answered = await ask(e, true, () => generation === mine);
+					const count = await ask(e, true, () => generation === mine);
 					if (generation !== mine) return;
-					if (answered) {
+					if (count !== undefined) {
 						pending.delete(e);
-						try {
-							if (ctx.hasUI) ctx.ui.notify(`${e.name} answered; its models are in /model`, "info");
-						} catch {
-							// the session this ctx belonged to has been replaced
-						}
+						notifyUI?.(`${e.name} answered; its models are in /model`);
 					} else {
 						wait = Math.min(wait * 2, 60_000);
 						retry();
@@ -296,40 +453,122 @@ export default async function (pi: ExtensionAPI) {
 			};
 			retry();
 		}
+	};
+
+	const reload = async (notify = false) => {
+		const text = read(FILE);
+		lastText = text;
+		const mine = ++generation;
+		clearTimers();
+		pending.clear();
+
+		const next = parse(text ?? "");
+		const nextNames = new Set(next.map((e) => e.name));
+		for (const name of [...registered]) {
+			if (!nextNames.has(name)) {
+				pi.unregisterProvider(name);
+				registered.delete(name);
+			}
+		}
+		endpoints = next;
+
+		const counts = await Promise.all(
+			next.map(async (e) => {
+				const count = await ask(e, false, () => generation === mine);
+				if (generation !== mine) return undefined;
+				if (count === undefined) {
+					register(e, []);
+					pending.add(e);
+				}
+				return count;
+			}),
+		);
+		if (generation !== mine) return;
+		if (sessionActive) startRetries(mine);
+		if (notify && notifyUI) {
+			const summary = next.map((e, i) => `${e.name}: ${counts[i] !== undefined ? `${counts[i]} models` : "retrying"}`).join(", ");
+			notifyUI(summary ? `reloaded ${FILE} (${summary})` : `reloaded ${FILE} (no endpoints)`);
+		}
+	};
+
+	await reload(false);
+
+	pi.on("session_start", async (_event, ctx) => {
+		sessionActive = true;
+		notifyUI = (msg: string) => {
+			try {
+				if (ctx.hasUI) ctx.ui.notify(msg, "info");
+			} catch {
+				// the session this ctx belonged to has been replaced
+			}
+		};
+		try {
+			watcher = watch(getAgentDir(), (_ev, filename) => {
+				if (filename && filename !== "endpoints.json") return;
+				if (watchTimer) clearTimeout(watchTimer);
+				watchTimer = setTimeout(() => {
+					watchTimer = undefined;
+					if (read(FILE) !== lastText) void reload(true);
+				}, 100);
+				watchTimer.unref();
+			});
+			watcher.unref();
+		} catch {
+			// directory absent; /endpoints or /reload still works
+		}
+		if (read(FILE) !== lastText) {
+			void reload(true);
+		} else {
+			startRetries(generation);
+		}
 	});
+
 	pi.on("session_shutdown", async () => {
+		sessionActive = false;
+		notifyUI = undefined;
 		generation++;
-		for (const t of timers) clearTimeout(t);
-		timers.clear();
+		clearTimers();
+		if (watchTimer) {
+			clearTimeout(watchTimer);
+			watchTimer = undefined;
+		}
+		watcher?.close();
+		watcher = undefined;
 	});
 
 	pi.registerCommand("endpoints", {
-		description: "Ask every endpoint in ~/.pi/agent/endpoints for its models again",
+		description: "Re-read ~/.pi/agent/endpoints.json and ask every endpoint for its models",
 		handler: async (_args, ctx) => {
+			if (read(FILE) !== lastText) {
+				await reload(false);
+			}
+			const mine = generation;
 			const lines = await Promise.all(
 				endpoints.map(async (e) => {
 					try {
 						const models = await probe(e);
-						register(e, models);
-						pending.delete(e);
+						if (generation === mine) {
+							register(e, models);
+							pending.delete(e);
+						}
 						return `${e.name}: ${models.length} models`;
 					} catch (err) {
 						return `${e.name}: ${why(err)}`;
 					}
 				}),
 			);
-			ctx.ui.notify(lines.join("\n") || `no endpoints in ${LIST}`, "info");
+			ctx.ui.notify(lines.join("\n") || `no endpoints in ${FILE}`, "info");
 		},
 	});
 
 	pi.registerCommand("usage", {
 		description: "Show subscription usage of the endpoints that have it",
 		handler: async (_args, ctx) => {
-			const withUsage = endpoints.filter((e) => e.preset?.subscription?.usage);
+			const withUsage = endpoints.filter((e) => e.subscription?.usage);
 			const lines = await Promise.all(
 				withUsage.map(async (e) => {
 					try {
-						const u = await get(e, e.preset!.subscription!.usage!);
+						const u = await get(e, e.subscription!.usage!);
 						return [
 							`${e.name}: ${u.state ?? (u.active ? "active" : "inactive")}`,
 							usage("  daily input", u.dailyInputTokens),

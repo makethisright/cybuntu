@@ -1,0 +1,35 @@
+{
+  "nanogpt": {
+    "url": "http://nanogpt.cyac.internal",
+    "models": [
+      "z-ai/glm-5.3-flash",
+      "z-ai/glm-5.3",
+      "moonshotai/kimi-k3",
+      "qwen/qwen3.8-27b:thinking",
+      "deepseek/deepseek-v4.1-flash-1017:thinking",
+      "pqhaz/DeepSeek-V4.1-Flash-1017-heretic:thinking",
+      "deepseek/deepseek-v4.1-flash:thinking",
+      "deepseek/deepseek-v4-pro-0813:thinking",
+      "moonshotai/kimi-k2.7-code",
+      "xiaomi/mimo-v2.6-pro",
+      "z-ai/glm-5.3-flash-cybersecurity"
+    ]
+  },
+  "openrouter-cyac": {
+    "url": "http://openrouter.cyac.internal",
+    "models": [
+      "anthropic/claude-opus-5.5",
+      "anthropic/claude-sonnet-5.5",
+      "openai/gpt-5.5",
+      "google/gemini-3.1-pro-preview",
+      "z-ai/glm-5.3",
+      "z-ai/glm-5.3-flash",
+      "moonshotai/kimi-k3",
+      "moonshotai/kimi-k2.7-code",
+      "qwen/qwen3.8-27b",
+      "deepseek/deepseek-v4-pro-0813",
+      "deepseek/deepseek-v4.1-flash",
+      "xiaomi/mimo-v2.6-pro"
+    ]
+  }
+}
