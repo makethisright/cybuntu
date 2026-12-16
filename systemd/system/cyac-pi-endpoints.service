@@ -1,0 +1,13 @@
+# Writes the pi-endpoints credential from cyac to ubuntu's
+# ~/.pi/agent/endpoints.json when it changes. Also runs once at boot if the
+# credential is already present before the path unit starts watching.
+[Unit]
+Description=Write the box's pi endpoints from cyac to ~ubuntu/.pi/agent/endpoints.json
+ConditionPathExists=/run/cyac/credentials/pi-endpoints
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cyac-pi-endpoints
+
+[Install]
+WantedBy=multi-user.target

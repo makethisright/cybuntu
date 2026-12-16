@@ -1,0 +1,10 @@
+# Starts cyac-pi-endpoints.service whenever cyac writes the credential
+# pi-endpoints into the box (when it changes, and every minute).
+[Unit]
+Description=Watch the box's pi endpoints from cyac
+
+[Path]
+PathChanged=/run/cyac/credentials/pi-endpoints
+
+[Install]
+WantedBy=multi-user.target

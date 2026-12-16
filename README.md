@@ -28,7 +28,7 @@ The [Dockerfile](Dockerfile) builds two targets, published to GitHub Container R
 Everything in `minimal`, plus:
 
 - **`pi` coding agent** (`@earendil-works/pi-coding-agent`) and its web UI (`@makethisright/pi-web-cyac`), running at boot as a user service (`pi.service`) inside a dedicated tmux socket (`tmux -L pi attach`).
-- **`pi-endpoints` extension** ([pi-endpoints.ts](pi-endpoints.ts)): discovers models from OpenAI-compatible endpoints listed in `~/.pi/agent/endpoints` (preconfigured for `http://nanogpt.cyac.internal` and `http://openrouter.cyac.internal`).
+- **`pi-endpoints` extension** ([pi/pi-endpoints.ts](pi/pi-endpoints.ts)): registers OpenAI-compatible endpoints from `~/.pi/agent/endpoints.json` (preconfigured for `http://nanogpt.cyac.internal` and `http://openrouter.cyac.internal`, or injected via the `pi-endpoints` credential).
 - **`miniserve`** (`cyac-public.service`): serves `~/public` read-only over HTTP at boot, with tar.gz archive downloads and README rendering.
 - **T3 Code** (`t3`): standalone binary at `/usr/local/bin/t3`. Its background user service is off by default; enable it with `cyac-t3-service`.
 - **`~/AGENTS.md`**: environment notes for coding agents ([AGENTS.container.md](AGENTS.container.md)), including `.cyac.internal.` services and `/run/cyac/box.json`.
@@ -42,6 +42,7 @@ Everything in `minimal`, plus:
 | `cyac.nullvoid.space/login-user` | `ubuntu` | Default login user. |
 | `cyac.nullvoid.space/credential.ssh-authorized-keys` | *(description)* | Host writes SSH public keys to `/run/cyac/credentials/ssh-authorized-keys`; `cyac-ssh-keys.path` appends any new keys to `~ubuntu/.ssh/authorized_keys` (additive only). |
 | `cyac.nullvoid.space/credential.tailscale-authkey` | *(description)* | Host writes an auth key to `/run/cyac/credentials/tailscale-authkey`; `cyac-tailscale-up.path` runs `tailscale up` while `tailscaled` is logged out (`NeedsLogin`). |
+| `cyac.nullvoid.space/credential.pi-endpoints` | *(description)* | Host writes endpoints JSON to `/run/cyac/credentials/pi-endpoints`; `cyac-pi-endpoints.path` updates `~ubuntu/.pi/agent/endpoints.json` when it changes (`full`). |
 | `cyac.nullvoid.space/expose.pi` | `8787` | Exposes `pi.service` web UI at `pi.<box>.<root domain>` (`full`). |
 | `cyac.nullvoid.space/expose.public` | `8788` | Exposes `cyac-public.service` (`~/public`) at `public.<box>.<root domain>` (`full`). |
 | `cyac.nullvoid.space/expose.t3` | `3773` | Exposes T3 Code at `t3.<box>.<root domain>` once enabled with `cyac-t3-service` (`full`). |
@@ -74,22 +75,29 @@ All user services run under `ubuntu`'s lingering user manager (`systemctl --user
 
 ### `pi` endpoints
 
-`~/.pi/agent/endpoints` lists OpenAI-compatible endpoints (usually `cyac-inject` proxies on `.cyac.internal.` that inject real API keys on egress):
+`~/.pi/agent/endpoints.json` maps provider IDs to OpenAI-compatible endpoints and optional model lists:
 
-```text
-[name] <base URL> [key=<api key>] [models=<pattern>,...]
+```json
+{
+  "nanogpt": {
+    "url": "http://nanogpt.cyac.internal",
+    "models": ["z-ai/glm-5.3-flash", "z-ai/glm-5.3"]
+  }
+}
 ```
 
-- Endpoints matching a provider ID in [endpoint-presets.json](endpoint-presets.json) (`nanogpt`, `openrouter`) use that preset's curated model list, metadata, and `compat` settings.
-- Unreachable endpoints at boot retry in the background (backing off to once a minute).
-- Inside `pi`, use `/endpoints` to re-probe immediately, `/usage` to view subscription usage (where supported), and `/reload` after editing `~/.pi/agent/endpoints`.
-- `pi-endpoints.ts` and `endpoint-presets.json` are symlinked into `~/.pi/agent/` from `/usr/local/share/cyac/pi/` so image upgrades update them automatically, while `~/.pi/agent/endpoints` is a user-owned copy.
+- NanoGPT endpoints are queried with `models?detailed=true` to discover names, modalities, token limits, reasoning efforts, pricing, and `[sub]` tags.
+- `models` entries can be exact IDs, `*` globs, or `{"id": "...", ...}` override objects. Omitting `models` registers every model the endpoint lists.
+- Optional endpoint fields are `name`, `key` (`$VAR` or `!command`), `compat`, and `subscription`.
+- The `pi-endpoints` credential writes `~/.pi/agent/endpoints.json` at boot and on change, and the running extension reloads automatically.
+- Unreachable endpoints retry in the background up to once a minute. Inside `pi`, `/endpoints` re-probes immediately and `/usage` shows subscription usage.
+- `pi-endpoints.ts` is symlinked from `/usr/local/share/cyac/pi/`, while `~/.pi/agent/endpoints.json` is copied from [pi/endpoints.json](pi/endpoints.json) when absent.
 
 ### Upgrading an existing home volume
 
 If a box's `/home` volume came from an older image, run these helpers inside the box:
 
-- `cyac-pi-links` — replaces old copies of `pi-endpoints.ts` and `endpoint-presets.json` with symlinks to `/usr/local/share/cyac/pi/` (keeping originals as `.bak`) and copies the default `endpoints` file if missing.
+- `cyac-pi-links` — links `pi-endpoints.ts` to `/usr/local/share/cyac/pi/extensions/pi-endpoints.ts` (keeping any local file as `.bak`), removes any stale `endpoint-presets.json` symlink, and copies the default `endpoints.json` if missing.
 - `cyac-agents-md` — copies `/usr/local/share/cyac/AGENTS.md` to `~/AGENTS.md` if absent.
 
 ## Building locally
