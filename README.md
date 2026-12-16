@@ -86,7 +86,7 @@ All user services run under `ubuntu`'s lingering user manager (`systemctl --user
 }
 ```
 
-- NanoGPT endpoints are queried with `models?detailed=true` to discover names, modalities, token limits, reasoning efforts, pricing, and `[sub]` tags.
+- NanoGPT endpoints are queried with `models?detailed=true` to discover names, modalities, token limits, reasoning efforts, pricing, and `[sub]` / `[sub 2x]` tags.
 - `models` entries can be exact IDs, `*` globs, or `{"id": "...", ...}` override objects. Omitting `models` registers every model the endpoint lists.
 - Optional endpoint fields are `name`, `key` (`$VAR` or `!command`), `compat`, and `subscription`.
 - The `pi-endpoints` credential writes `~/.pi/agent/endpoints.json` at boot and on change, and the running extension reloads automatically.
