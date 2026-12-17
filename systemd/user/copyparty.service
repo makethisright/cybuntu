@@ -1,0 +1,20 @@
+# A browsable, writable web view of the login user's home on port 8788,
+# served by copyparty (see copyparty --help).
+[Unit]
+Description=File server for ~
+
+[Service]
+# All interfaces, so the cyac proxy reaches it at the box's address (it asks
+# for the box token there). copyparty has no accounts here: everyone gets
+# COPYPARTY_ACCESS.
+Environment=COPYPARTY_ACCESS=rw
+Environment=COPYPARTY_ARGS=
+# Overrides, e.g. COPYPARTY_ACCESS=r for read-only, or
+# COPYPARTY_ARGS=-i 127.0.0.1 (extra copyparty arguments).
+EnvironmentFile=-%h/.config/copyparty.env
+ExecStart=/usr/local/bin/copyparty -i 0.0.0.0 -p 8788 --http-only --name %u@%H -v %h::${COPYPARTY_ACCESS} $COPYPARTY_ARGS
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

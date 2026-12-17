@@ -227,21 +227,18 @@ RUN npm install -g --no-fund --no-audit "@earendil-works/pi-coding-agent@${PI_VE
 	npm cache clean --force && \
 	pi --version
 
-# miniserve, a single-binary file server with a web UI, for cyac-public.service.
-# Not packaged for 26.04 and its releases publish no checksums, so the
-# hashes are pinned here; bump them with the version.
-ARG MINISERVE_VERSION=0.35.0
-RUN case "$(dpkg --print-architecture)" in \
-		amd64) arch=x86_64 sum=c630ee030d5d9d83c88c5cc72f43ae215b0c214d64fd7afc92244fe369af2964 ;; \
-		arm64) arch=aarch64 sum=732b1d5b30a3903580cee9ca24b2ff04ba2a5c78fa1ba6579dc5154fc431b40a ;; \
-		*) echo "no miniserve build for $(dpkg --print-architecture)"; exit 1 ;; \
-	esac && \
-	curl -fsSL --retry 5 -o /tmp/miniserve \
-		"https://github.com/svenstaro/miniserve/releases/download/v${MINISERVE_VERSION}/miniserve-${MINISERVE_VERSION}-${arch}-unknown-linux-musl" && \
-	echo "${sum}  /tmp/miniserve" | sha256sum -c - && \
-	install -m 0755 /tmp/miniserve /usr/local/bin/miniserve && \
-	rm /tmp/miniserve && \
-	miniserve --version
+# copyparty, a file server with a web UI, for copyparty.service. The
+# self-extracting copyparty-sfx.py from its GitHub release, run by the
+# system python3. The hash is pinned here; bump it with the version.
+ARG COPYPARTY_VERSION=1.20.29
+ARG COPYPARTY_SHA256=2adc153759cd50f83e0a5ffb4d027122271aa2a52bc0e930a339821fd1cd17d2
+RUN curl -fsSL --retry 5 -o /tmp/copyparty \
+		"https://github.com/9001/copyparty/releases/download/v${COPYPARTY_VERSION}/copyparty-sfx.py" && \
+	echo "${COPYPARTY_SHA256}  /tmp/copyparty" | sha256sum -c - && \
+	install -m 0755 /tmp/copyparty /usr/local/bin/copyparty && \
+	rm /tmp/copyparty && \
+	copyparty --version && \
+	rm -rf /tmp/pe-copyparty*
 
 # T3 Code (t3.codes), a web UI for coding agents, from its GitHub release:
 # the standalone build that its install script and npm launcher fetch into
@@ -289,12 +286,12 @@ COPY --chmod=0755 scripts/cyac-t3-service.sh /usr/local/bin/cyac-t3-service
 
 # Start pi (with the web UI) in ubuntu's user manager at boot. Enabled for
 # ubuntu only, not --global: there is one port 8787 to bind.
-# cyac-public.service serves ~/public with miniserve on port 8788, the same way.
-COPY systemd/user/pi.service systemd/user/cyac-public.service /etc/systemd/user/
+# copyparty.service serves ~ on port 8788, the same way.
+COPY systemd/user/pi.service systemd/user/copyparty.service /etc/systemd/user/
 RUN wants=/home/ubuntu/.config/systemd/user/default.target.wants && \
 	mkdir -p "$wants" && \
 	ln -s /etc/systemd/user/pi.service "$wants/pi.service" && \
-	ln -s /etc/systemd/user/cyac-public.service "$wants/cyac-public.service" && \
+	ln -s /etc/systemd/user/copyparty.service "$wants/copyparty.service" && \
 	chown -R ubuntu:ubuntu /home/ubuntu/.config
 
 USER ubuntu
@@ -319,7 +316,7 @@ LABEL "cyac.nullvoid.space/credential.pi-endpoints"="pi endpoints JSON, written 
 
 # `cyac expose <box>` serves pi.service's web UI at pi.<box>.<root domain>.
 LABEL "cyac.nullvoid.space/expose.pi"="8787"
-# ...and ~/public (cyac-public.service) at public.<box>.<root domain>.
-LABEL "cyac.nullvoid.space/expose.public"="8788"
+# ...and ~ (copyparty.service) at copyparty.<box>.<root domain>.
+LABEL "cyac.nullvoid.space/expose.copyparty"="8788"
 # ...and T3 Code, once turned on with cyac-t3-service, at t3.<box>.<root domain>.
 LABEL "cyac.nullvoid.space/expose.t3"="3773"
