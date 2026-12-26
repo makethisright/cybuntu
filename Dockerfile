@@ -37,7 +37,7 @@ RUN apt-get update && \
 	rm -f /usr/sbin/policy-rc.d && \
 	rm -rf /var/lib/apt/lists/*
 
-ARG GH_VERSION=2.97.0
+ARG GH_VERSION=2.108.0
 RUN --mount=type=bind,source=scripts/install-gh.sh,target=/tmp/install-gh.sh \
 	bash /tmp/install-gh.sh "${GH_VERSION}" && \
 	gh --version
@@ -69,7 +69,7 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/b
 
 # Node.js from nodejs.org (pi needs >= 22.19, newer than some distro builds),
 # checked against the release's SHASUMS256.txt.
-ARG NODE_VERSION=24.22.3
+ARG NODE_VERSION=26.15.1
 RUN case "$(dpkg --print-architecture)" in \
 		amd64) arch=x64 ;; arm64) arch=arm64 ;; \
 		*) echo "no Node.js build for $(dpkg --print-architecture)"; exit 1 ;; \
@@ -85,7 +85,7 @@ RUN case "$(dpkg --print-architecture)" in \
 
 # zellij from its GitHub release. The release's .sha256sum is of the binary
 # inside the tarball, not of the tarball itself.
-ARG ZELLIJ_VERSION=0.45.1
+ARG ZELLIJ_VERSION=0.46.2
 RUN case "$(dpkg --print-architecture)" in \
 		amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; \
 		*) echo "no zellij build for $(dpkg --print-architecture)"; exit 1 ;; \
@@ -222,7 +222,7 @@ FROM minimal AS full
 
 # The pi coding agent, system-wide. pi's own self-update needs sudo here,
 # which the login user has.
-ARG PI_VERSION=1.5.2
+ARG PI_VERSION=1.12.0
 RUN npm install -g --no-fund --no-audit "@earendil-works/pi-coding-agent@${PI_VERSION}" && \
 	npm cache clean --force && \
 	pi --version
@@ -245,7 +245,7 @@ RUN curl -fsSL --retry 5 -o /tmp/copyparty \
 # ~/.t3, here on the root disk as the `t3` command. Checked against the
 # release's SHA256SUMS. T3's own service runs a copy in ~/.t3 (see
 # cyac-t3-service below).
-ARG T3_VERSION=0.1.14
+ARG T3_VERSION=0.1.18
 RUN case "$(dpkg --print-architecture)" in \
 		amd64) arch=x64 ;; arm64) arch=arm64 ;; \
 		*) echo "no T3 Code build for $(dpkg --print-architecture)"; exit 1 ;; \
