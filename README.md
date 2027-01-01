@@ -21,7 +21,7 @@ The [Dockerfile](Dockerfile) builds two targets, published to GitHub Container R
 - **Login user**: `ubuntu` (UID 1000) with passwordless `sudo`, `docker` group membership, `systemd` lingering enabled, `~/.local/bin` on `PATH`, `git init.defaultBranch main`, and `xterm-ghostty` terminfo installed.
 - **Tooling & runtimes**: `build-essential`, `make`, Go, Python 3 (`pip`, `pipx`, `uv`), Node.js 26, `git`, `gh`, `docker.io` (socket-activated via `docker.socket`, with `buildx` and `compose`), multi-user [Lix](https://lix.systems) (socket-activated `nix-daemon.socket`, `nix-command` and `flakes` enabled), `tmux`, `zellij`, `vim`/`neovim`/`nano`, `jq`, `ripgrep`, `sqlite3`, `htop`/`btop`, `bubblewrap`, and common networking tools (`ping` has `cap_net_raw`).
 - **SSH**: Socket-activated (`ssh.socket`). Host keys are generated per box on boot (`sshd-keygen.service`), never baked into the image. Key exchange is restricted to post-quantum hybrid algorithms (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`) via [cyac-sshd.conf](cyac-sshd.conf).
-- **Tailscale**: `tailscaled.service` is enabled. Joins automatically if `cyac` provides a `tailscale-authkey` credential, or manually via `sudo tailscale up`.
+- **Tailscale**: `tailscaled.service` is enabled. Joins automatically if `cyac` provides a `tailscale-authkey` credential (with `--operator=ubuntu`), or manually via `sudo tailscale up`.
 
 ### `full`
 
@@ -41,7 +41,7 @@ Everything in `minimal`, plus:
 | --- | --- | --- |
 | `cyac.nullvoid.space/login-user` | `ubuntu` | Default login user. |
 | `cyac.nullvoid.space/credential.ssh-authorized-keys` | *(description)* | Host writes SSH public keys to `/run/cyac/credentials/ssh-authorized-keys`; `cyac-ssh-keys.path` appends any new keys to `~ubuntu/.ssh/authorized_keys` (additive only). |
-| `cyac.nullvoid.space/credential.tailscale-authkey` | *(description)* | Host writes an auth key to `/run/cyac/credentials/tailscale-authkey`; `cyac-tailscale-up.path` runs `tailscale up` while `tailscaled` is logged out (`NeedsLogin`). |
+| `cyac.nullvoid.space/credential.tailscale-authkey` | *(description)* | Host writes an auth key to `/run/cyac/credentials/tailscale-authkey`; `cyac-tailscale-up.path` runs `tailscale up --operator=ubuntu` while `tailscaled` is logged out (`NeedsLogin`). |
 | `cyac.nullvoid.space/credential.pi-endpoints` | *(description)* | Host writes endpoints JSON to `/run/cyac/credentials/pi-endpoints`; `cyac-pi-endpoints.path` updates `~ubuntu/.pi/agent/endpoints.json` when it changes (`full`). |
 | `cyac.nullvoid.space/expose.pi` | `8787` | Exposes `pi.service` web UI at `pi.<box>.<root domain>` (`full`). |
 | `cyac.nullvoid.space/expose.copyparty` | `8788` | Exposes `copyparty.service` (`~`) at `copyparty.<box>.<root domain>` (`full`). |

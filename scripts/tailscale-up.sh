@@ -23,4 +23,4 @@ NeedsLogin) ;;
 	exit 0
 	;;
 esac
-exec tailscale up --auth-key="file:$key"
+exec tailscale up --auth-key="file:$key" --operator=ubuntu
